@@ -1,0 +1,17 @@
+# Phase 1 Core AI Service Runtime Dependencies
+fastapi>=0.115.0
+uvicorn[standard]>=0.34.0
+pydantic>=2.10.0
+pydantic-settings>=2.7.0
+httpx>=0.28.0
+celery>=5.4.0
+redis>=5.2.0
+pillow>=11.1.0
+psycopg[binary]>=3.2.0
+pgvector>=0.3.6
+minio>=7.2.0
+python-dotenv>=1.0.1
+
+# Dev & Testing
+pytest>=8.3.0,<9.0.0
+ruff>=0.9.0

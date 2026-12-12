@@ -1,0 +1,8 @@
+# Phase 2 Heavy AI/ML Pipeline Dependencies (install when implementing AI pipelines)
+opencv-python-headless>=4.10.0
+paddleocr>=2.9.0
+faster-whisper>=1.1.0
+sentence-transformers>=3.4.0
+langchain>=0.3.0
+openai>=1.60.0
+google-genai>=1.0.0
