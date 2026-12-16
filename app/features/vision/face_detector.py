@@ -116,6 +116,20 @@ def _normalize_embedding(raw: Any) -> list[float]:
     return [round(float(v), 6) for v in arr.tolist()]
 
 
+def _bbox_iou(box_a: tuple[float, float, float, float], box_b: tuple[float, float, float, float]) -> float:
+    ax1, ay1, ax2, ay2 = box_a
+    bx1, by1, bx2, by2 = box_b
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    if inter <= 0.0:
+        return 0.0
+    area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    denom = area_a + area_b - inter
+    return inter / denom if denom > 0.0 else 0.0
+
+
 class InsightFaceDetector:
     """Lazy singleton wrapper around InsightFace (RetinaFace + ArcFace buffalo_l)."""
 
@@ -161,8 +175,24 @@ class InsightFaceDetector:
         with self._infer_lock:
             try:
                 raw_faces = app.get(bgr)
+                flipped_faces = app.get(cv2.flip(bgr, 1)) if raw_faces else []
             except Exception as exc:
                 raise FaceDetectionServiceError(f"Face inference failed: {exc}") from exc
+
+        flipped_candidates: list[tuple[tuple[float, float, float, float], np.ndarray]] = []
+        for f_face in flipped_faces or []:
+            f_conf = float(getattr(f_face, "det_score", 0.0))
+            if f_conf < settings.face_min_confidence:
+                continue
+            f_bbox = getattr(f_face, "bbox", None)
+            f_emb = getattr(f_face, "normed_embedding", None)
+            if f_emb is None:
+                f_emb = getattr(f_face, "embedding", None)
+            if f_bbox is None or f_emb is None:
+                continue
+            fx1, fy1, fx2, fy2 = [float(v) for v in f_bbox[:4]]
+            mirrored_box = (float(w) - fx2, fy1, float(w) - fx1, fy2)
+            flipped_candidates.append((mirrored_box, np.asarray(f_emb, dtype=np.float32).flatten()))
 
         results: list[DetectedFaceItem] = []
         for face in raw_faces or []:
@@ -177,8 +207,34 @@ class InsightFaceDetector:
                 continue
 
             x1, y1, x2, y2 = [float(v) for v in bbox[:4]]
-            if (x2 - x1) < settings.face_min_size_px or (y2 - y1) < settings.face_min_size_px:
+            bw, bh = x2 - x1, y2 - y1
+            if bw < settings.face_min_size_px or bh < settings.face_min_size_px:
                 continue
+            if bw > 0 and bh > 0 and max(bw / bh, bh / bw) > 2.4:
+                continue
+
+            kps = getattr(face, "kps", None)
+            if kps is not None and len(kps) >= 2:
+                eye_dist = float(np.linalg.norm(np.asarray(kps[0]) - np.asarray(kps[1])))
+                if eye_dist < 8.0:
+                    continue
+
+            # Horizontal-flip TTA improves cross-pose side-profile ArcFace similarity
+            vec = np.asarray(emb, dtype=np.float32).flatten()
+            v_norm = float(np.linalg.norm(vec))
+            if v_norm > 0.0:
+                vec = vec / v_norm
+            best_iou = 0.0
+            best_flip: np.ndarray | None = None
+            for m_box, m_emb in flipped_candidates:
+                iou = _bbox_iou((x1, y1, x2, y2), m_box)
+                if iou > best_iou and iou >= 0.45 and m_emb.shape == vec.shape:
+                    best_iou = iou
+                    best_flip = m_emb
+            if best_flip is not None:
+                fn = float(np.linalg.norm(best_flip))
+                if fn > 0.0:
+                    vec = vec + (best_flip / fn)
 
             quality = _compute_quality_score(bgr, x1, y1, x2, y2)
             crop_b64 = _crop_face_jpeg_base64(rgb_image, x1, y1, x2, y2)
@@ -194,7 +250,7 @@ class InsightFaceDetector:
                     norm_y2=_clamp01(y2 / h) if h > 0 else 0.0,
                     confidence=round(conf, 4),
                     quality_score=quality,
-                    embedding=_normalize_embedding(emb),
+                    embedding=_normalize_embedding(vec),
                     crop_jpeg_base64=crop_b64,
                     frame_time_seconds=frame_time_seconds,
                 )
